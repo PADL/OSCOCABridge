@@ -27,11 +27,22 @@ import Foundation
 import Glibc
 import SystemPackage
 
-func udpEventLoop(address: any SocketAddress, with bridge: OSCOCABridge) async throws {
+func udpEventLoop(
+  address: any SocketAddress,
+  interfaceName: String? = nil,
+  with bridge: OSCOCABridge
+) async throws {
   let socket: Socket
 
   socket = try Socket(ring: IORing.shared, domain: address.family, type: SOCK_DGRAM, protocol: 0)
   if address.family == sa_family_t(AF_INET6) { try socket.setIPv6Only() }
+  if let interfaceName {
+    // SO_BINDTODEVICE unbinds on an empty name and cuts a long one short
+    guard !interfaceName.isEmpty, interfaceName.utf8.count < Int(IFNAMSIZ) else {
+      throw Errno.invalidArgument
+    }
+    try socket.bindTo(device: interfaceName)
+  }
   try socket.bind(to: address)
   let drain = await bridge._startDraining(with: { data, peerAddress in
     _ = try await socket.send(Array(data), to: peerAddress)

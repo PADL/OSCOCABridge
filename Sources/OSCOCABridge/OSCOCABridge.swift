@@ -46,6 +46,9 @@ let MaxMessageSize = 1500
 @OcaDevice
 public final class OSCOCABridge {
   let address: any SocketAddress
+  /// The network interface the socket is bound to (`SO_BINDTODEVICE`), so that the bridge
+  /// serves only what arrives on that interface, on whichever addresses it has; nil for any.
+  let interfaceName: String?
   let subscriptionLifetime: Duration?
   /// The event loop, which fails if the socket cannot be bound.
   var task: Task<(), Error>?
@@ -105,8 +108,15 @@ public final class OSCOCABridge {
   /// `subscriptionLifetime` is how long a peer's subscriptions last after the last datagram
   /// from its host; nil, the default, keeps them until it unsubscribes or the bridge stops.
   /// The device is `OcaDevice.shared`, the only device there is outside SwiftOCA.
-  public nonisolated init(address: any SocketAddress, subscriptionLifetime: Duration? = nil) {
+  /// `interfaceName` binds the socket to that network interface, on Linux only; the event
+  /// loop fails if there is no such interface.
+  public nonisolated init(
+    address: any SocketAddress,
+    interfaceName: String? = nil,
+    subscriptionLifetime: Duration? = nil
+  ) {
     self.address = address
+    self.interfaceName = interfaceName
     self.subscriptionLifetime = subscriptionLifetime
   }
 
@@ -148,9 +158,10 @@ public final class OSCOCABridge {
     task?.cancel()
     startExpiringLeases()
     let address = address
+    let interfaceName = interfaceName
     task = Task {
       await startOutbound()
-      try await udpEventLoop(address: address, with: self)
+      try await udpEventLoop(address: address, interfaceName: interfaceName, with: self)
     }
   }
 

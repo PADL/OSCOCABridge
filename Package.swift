@@ -52,6 +52,7 @@ let package = Package(
         "SocketAddress",
         .product(name: "SwiftOCADevice", package: "SwiftOCA"),
         .product(name: "SwiftOSCCore", package: "swift-osc-core"),
+        .product(name: "SystemPackage", package: "swift-system"),
       ]
     ),
     .executableTarget(
