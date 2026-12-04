@@ -22,8 +22,16 @@ import Darwin
 import Glibc
 #endif
 import SocketAddress
+import SystemPackage
 
-func udpEventLoop(address: any SocketAddress, with bridge: OSCOCABridge) async throws {
+/// Binding to an interface needs Linux's `SO_BINDTODEVICE`: elsewhere `interfaceName` fails
+/// with `Errno.notSupported`.
+func udpEventLoop(
+  address: any SocketAddress,
+  interfaceName: String? = nil,
+  with bridge: OSCOCABridge
+) async throws {
+  guard interfaceName == nil else { throw Errno.notSupported }
   try await udpEventLoop(address: address.asStorage(), with: bridge)
 }
 

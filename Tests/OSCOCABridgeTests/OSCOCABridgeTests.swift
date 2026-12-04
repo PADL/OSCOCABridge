@@ -30,6 +30,7 @@ import SwiftOCA
 @_spi(SwiftOCAPrivate)
 import SwiftOCADevice
 import SwiftOSCCore
+import SystemPackage
 import XCTest
 
 final class OSCAddressTests: XCTestCase {
@@ -572,6 +573,105 @@ final class OSCOCABridgeDeviceTests: XCTestCase {
     }
     await bridge.stop()
   }
+
+  #if os(Linux)
+  /// What a peer at 127.0.0.1 is answered when it asks for the gain of a bridge bound to
+  /// `interfaceName` on the wildcard address; nil if nothing comes back within a second.
+  private func loopbackAnswer(interfaceName: String) async throws -> String? {
+    let port = try unusedUDPPort()
+    let address = try AnySocketAddress(
+      family: sa_family_t(AF_INET),
+      presentationAddress: "0.0.0.0:\(port)"
+    )
+    let bridge = OSCOCABridge(address: address, interfaceName: interfaceName)
+    await bridge.startOutbound()
+    let loop = Task {
+      try await udpEventLoop(address: address, interfaceName: interfaceName, with: bridge)
+    }
+    defer { loop.cancel() }
+    try await Task.sleep(for: .milliseconds(200))
+
+    let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    defer { close(fd) }
+    var timeout = timeval(tv_sec: 1, tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    let server = try AnySocketAddress(
+      family: sa_family_t(AF_INET),
+      presentationAddress: "127.0.0.1:\(port)"
+    )
+    let request = try OSCMessage("/Block/Gain/gain").rawData()
+    let sent = request.withUnsafeBytes { bytes in
+      server.withSockAddr { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, $1) }
+    }
+    XCTAssertEqual(sent, request.count)
+    var buffer = [UInt8](repeating: 0, count: 1500)
+    let received = recv(fd, &buffer, buffer.count, 0)
+    guard received > 0,
+          case let .message(message) = try OSCPacket(from: Data(buffer.prefix(received)))
+    else { return nil }
+    return message.addressPattern.stringValue
+  }
+
+  func testBridgeBoundToLoopbackAnswersLoopbackPeers() async throws {
+    let answer = try await loopbackAnswer(interfaceName: "lo")
+    XCTAssertEqual(answer, "/Block/Gain/gain")
+  }
+
+  func testBridgeBoundToAnotherInterfaceIgnoresLoopbackPeers() async throws {
+    guard let interfaces = if_nameindex() else { throw XCTSkip("no interfaces") }
+    defer { if_freenameindex(interfaces) }
+    var other: String?
+    var index = 0
+    while other == nil, interfaces[index].if_index != 0 {
+      let name = String(cString: interfaces[index].if_name)
+      if name != "lo" { other = name }
+      index += 1
+    }
+    guard let other else { throw XCTSkip("no interface other than loopback") }
+    let answer = try await loopbackAnswer(interfaceName: other)
+    XCTAssertNil(answer)
+  }
+
+  func testEventLoopFailsWithoutTheInterface() async throws {
+    let address = try AnySocketAddress(
+      family: sa_family_t(AF_INET),
+      presentationAddress: "0.0.0.0:\(unusedUDPPort())"
+    )
+    let refusals: [(String, Errno)] = [
+      ("nosuchif0", Errno(rawValue: ENODEV)),
+      ("", .invalidArgument),
+      (String(repeating: "x", count: Int(IFNAMSIZ)), .invalidArgument),
+    ]
+    for (name, expected) in refusals {
+      let bridge = OSCOCABridge(address: address, interfaceName: name)
+      do {
+        try await udpEventLoop(address: address, interfaceName: name, with: bridge)
+        XCTFail("an event loop bound to \"\(name)\" ran")
+      } catch {
+        XCTAssertEqual(error as? Errno, expected, name)
+      }
+    }
+  }
+
+  /// A UDP port no one is bound to on 127.0.0.1, as the system chose it.
+  private func unusedUDPPort() throws -> UInt16 {
+    let fd = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+    guard fd >= 0 else { throw Errno(rawValue: errno) }
+    defer { close(fd) }
+    var sin = sockaddr_in()
+    sin.sin_family = sa_family_t(AF_INET)
+    sin.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &sin) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(fd, $0, length) == 0 && getsockname(fd, $0, &length) == 0
+      }
+    }
+    guard bound else { throw Errno(rawValue: errno) }
+    return UInt16(bigEndian: sin.sin_port)
+  }
+  #endif
 
   func testSubscribingToNothingIsAnError() async throws {
     try await send(OSCMessage("/subscribe", values: ["/Nope/*"]))
